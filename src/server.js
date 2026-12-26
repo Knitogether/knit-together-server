@@ -1,7 +1,8 @@
 const express = require("express");
 const http = require("http");
 const mongoose = require("mongoose");
-const { initWebSocket, redis } = require("./websocket/websocket");
+const redis = require("../config/redis");
+const { initWebSocket } = require("./websocket/websocket");
 
 const app = express();
 const httpServer = http.createServer(app);

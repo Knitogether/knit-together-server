@@ -1,0 +1,66 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const mongoose = require('mongoose');
+const client = require('socket.io-client');
+const User = require('../models/User');
+const Room = require('../models/Room');
+const jwt = require('../src/services/jwtService');
+const ws = require('../src/websocket/websocket');
+const wait = (socket, event) => new Promise((resolve,reject) => {
+  const timer = setTimeout(() => reject(Error('Timeout: '+event)),4000);
+  socket.once(event, data => { clearTimeout(timer); resolve(data); });
+});
+
+test('socket capacity, duplicate, chat, signaling, kick, succession', { skip: !process.env.KNIT_TEST_PORT }, async t => {
+  await mongoose.connect('mongodb://127.0.0.1:'+Number(process.env.KNIT_TEST_PORT)+'/knit_ws_'+process.pid);
+  const server = http.createServer();
+  const io = ws.initWebSocket(server);
+  const sockets = [];
+  t.after(async () => {
+    sockets.forEach(s=>s.close());
+    await io.close();
+    await new Promise(resolve=>setTimeout(resolve,100));
+    await mongoose.connection.dropDatabase();
+    await mongoose.disconnect();
+  });
+  t.mock.method(jwt,'verifyToken',async userId=>({userId,sid:userId}));
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const ids = (await User.insertMany(Array.from({length:5},(_,i)=>({
+    email:i+'@example.org',name:'test'+i,provider:'test',providerId:String(i)
+  })))).map(u=>u.id);
+  const {id:roomId} = await Room.create({title:'test',participants:[{userId:ids[0],role:'Host'}]});
+  async function join(token) {
+    const s = client('http://127.0.0.1:'+server.address().port,{auth:{token},transports:['websocket'],reconnection:false});
+    sockets.push(s);
+    await wait(s,'connect');
+    const outcome = new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('join timeout')),4000);
+      for (const e of ['connect-members','error']) s.once(e,data=>{clearTimeout(timer);resolve(data.code || 'ok')});
+    });
+    s.emit('join',{roomId});
+    return {s,token,result:await outcome};
+  }
+  const host = (await join(ids[0])).s;
+  assert.equal((await join(ids[0])).result,'JOIN_005');
+  const joined = await Promise.all(ids.slice(1).map(join));
+  assert.equal(joined.filter(x=>x.result==='JOIN_004').length,1);
+  assert.equal(ws.count(roomId),4);
+  const [one,two] = joined.filter(x=>x.result==='ok');
+  const message = wait(one.s,'new-message');
+  host.emit('send-broadcast',{content:'hello'});
+  assert.equal((await message).content,'hello');
+  const signal = wait(host,'offer');
+  one.s.emit('offer',{targetId:ids[0],offer:'sample'});
+  assert.equal((await signal).senderId,one.token);
+  const kicked = wait(one.s,'kicked');
+  const disconnected = wait(one.s,'disconnect');
+  host.emit('kick',one.token);
+  await kicked; await disconnected;
+  assert.equal((await join(one.token)).result,'JOIN_003');
+  const update = wait(two.s,'participants-info');
+  await ws.removeMember(roomId,ids[0]);
+  const {user,members} = await update;
+  assert.equal([user,...members].filter(p=>p.isHost).length,1);
+  assert.equal(ws.count(roomId),2);
+});

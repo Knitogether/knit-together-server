@@ -1,435 +1,145 @@
-const socketIO = require("socket.io");
-const Room = require("../../models/Room");
-const User = require("../../models/User");
-const jwtService = require("../services/jwtService");
-const bcrypt = require("bcrypt");
-const { v4: uuidv4 } = require("uuid");
-const CustomError = require("./customError");
-require("dotenv").config();
+const { Server } = require('socket.io');
+const { randomUUID } = require('node:crypto');
+const User = require('../../models/User');
+const jwt = require('../services/jwtService');
+const membership = require('../services/membership');
+const { credit } = require('../services/experience');
+const CustomError = require('./customError');
 
-//redis 연결
-const redis = require("../../config/redis");
+// Single PM2 worker. Live membership ends with the socket, including after restart.
+const rooms = new Map();
+const count = id => rooms.get(String(id))?.size || 0;
+const sender = ({ id, username, isHost }) => ({ id, username, isHost });
 
-function initWebSocket(httpServer) {
-  const wsServer = socketIO(httpServer, {
-    // path: "/ws",
-    cors: {
-      origin: ["https://knittogether.online"],
-      methods: ["GET", "POST"],
-      transports: ["websocket", "polling"],
-      credentials: true,
-    },
-  });
-
-  wsServer.use(async (socket, next) => {
-    try {
-      const token = socket.handshake.auth.token;
-      if (!token) {
-        throw new Error("Authentication token is missing");
-      }
-      const decoded = await jwtService.verifyToken(token);
-      socket.join("session:" + decoded.sid);
-      socket.userId = decoded.userId;
-      if (socket.currentRoom) throw new Error("Already joined different room");
-      next();
-    } catch (error) {
-      console.error("Middleware error:", error.message);
-      next(error);
-    }
-  });
-
-  wsServer.on("connection", (socket) => {
-    console.log("WebSocket connection established.");
-
-    socket.on("join", async (data) => {
-      const roomId = data.roomId;
-      const password = data.password;
-
-      try {
-        const room = await Room.findById(roomId).select("+password");
-
-        if (!room) throw new CustomError("ROOM_001", "방이 존재하지 않습니다.");
-
-        // isBlockedUser(room, socket.userId);
-        const isBlocked = room.blocked.find((p) => p.userId === socket.userId);
-        if (isBlocked)
-          throw new CustomError(
-            "JOIN_003",
-            "감히 쫓겨난 녀석이 대문을 두드리느냐"
-          );
-
-        //이거 제대로 안 되는 듯? 왜 저래..
-        const isAlreadyParticipant = room.participants.find(
-          (participant) => participant.userId === socket.userId
-        );
-
-        if (!isAlreadyParticipant) {
-          if (room.isPrivate) {
-            if (password === undefined)
-              throw new CustomError("JOIN_001", "비밀번호를 입력하세요.");
-
-            const isPasswordValid = await bcrypt.compare(
-              password,
-              room.password
-            );
-            if (!isPasswordValid)
-              throw new CustomError("JOIN_002", "비번 틀렸대요~");
-          }
-          room.participants.push({ userId: socket.userId, role: "Member" }); //없을 때만 추가..
-        }
-
-        const numSockets = await redis.llen(`room:${roomId}`);
-        if (numSockets >= 4)
-          throw new CustomError("JOIN_004", "정원 초과입니다.");
-        await room.save();
-
-        socket.join(roomId);
-        const participant = room.participants.find(
-          (p) => p.userId === socket.userId
-        );
-        await addUserToRoom(roomId, {
-          userId: socket.userId,
-          socketId: socket.id,
-          joinedAt: new Date(),
-          isHost: participant.role === "Host",
-        });
-        socket.currentRoom = roomId;
-
-        const roomSockets = await getUsersInRoom(roomId);
-        makeChatUser(socket, roomSockets)
-          .then((data) => {
-            wsServer.to(roomId).emit("welcome", {
-              id: uuidv4(),
-              sender: data,
-            });
-          })
-          .catch((error) => {
-            throw error;
-          });
-
-        const members = (
-          await Promise.all(
-            roomSockets.map(async (participant) => {
-              const user = await User.findById(participant.userId).lean();
-              if (!user || user._id.toString() === socket.userId) return;
-              return {
-                id: user._id.toString(),
-                username: user.name,
-                profileImage: user.profileImage,
-                isHost: participant.isHost,
-              };
-            })
-          )
-        ).filter(Boolean);
-        socket.emit("connect-members", members);
-        socket.to(roomId).emit("new-user", socket.userId);
-
-        await sendRoomInfo(wsServer, roomId);
-        await sendParticipantsInfo(wsServer, roomId);
-      } catch (error) {
-        console.error("socket join error: ", error.message);
-        socket.emit("error", { code: error.code, message: error.message });
-        socket.disconnect();
-      }
+function notify(peers) {
+  if (!peers) return;
+  const members = [...peers.values()].map(s => s.profile);
+  for (const socket of peers.values()) {
+    socket.emit('participants-info', {
+      user: socket.profile,
+      members: members.filter(p => p.id !== socket.userId)
     });
-
-    socket.on("send-broadcast", async (data) => {
-      try {
-        const message = await makePublicMessage(
-          socket,
-          socket.currentRoom,
-          data.content
-        );
-        wsServer.to(socket.currentRoom).emit("new-message", message);
-      } catch (error) {
-        console.error("send-broadcast error", error.message);
-        socket.emit("error", { code: error.code, message: error.message });
-      }
-    });
-
-    socket.on("send-dm", async (data) => {
-      try {
-        const recipientId = data.recipientId;
-        const content = data.content;
-        const message = await makeDM(
-          socket,
-          socket.currentRoom,
-          content,
-          recipientId
-        );
-        const roomSockets = await getUsersInRoom(socket.currentRoom);
-        const recipient = roomSockets.find((p) => p.userId === recipientId);
-        socket.to(recipient.socketId).emit("new-message", message);
-        socket.emit("new-message", message);
-      } catch (error) {
-        console.error("send-broadcast error", error.message);
-        socket.emit("error", { code: error.code, message: error.message });
-      }
-    });
-
-    socket.on("kick", async (targetUserId) => {
-      try {
-        const roomSockets = await getUsersInRoom(socket.currentRoom);
-        const me = roomSockets.find((p) => p.userId === socket.userId);
-        if (!me.isHost)
-          throw new CustomError("USER_002", "You are not a host.");
-
-        const target = roomSockets.find((p) => p.userId === targetUserId);
-
-        const result = await Room.updateOne(
-          { _id: socket.currentRoom },
-          {
-            $push: { blocked: { userId: targetUserId } }, // 차단 리스트 추가
-            $pull: { participants: { userId: targetUserId } }, // 참가자 목록에서 제거
-          }
-        );
-        if (result.matchedCount === 0)
-          throw new CustomError("ROOM_001", "해당 방을 찾을 수 없습니다.");
-        if (result.modifiedCount === 0)
-          throw new CustomError(
-            "USER_003",
-            "해당 유저를가 이미 차단되었거나 참가자 목록에 없습니다."
-          );
-
-        socket.to(target.socketId).emit("kicked");
-      } catch (error) {
-        console.error("kick error", error.message);
-        socket.emit("error", { code: error.code, message: error.message });
-      }
-    });
-
-    socket.on("offer", async (data) => {
-      try {
-        const roomSockets = await getUsersInRoom(socket.currentRoom);
-        const target = roomSockets.find((p) => p.userId === data.targetId);
-        socket.to(target.socketId).emit("offer", {
-          offer: data.offer,
-          senderId: socket.userId,
-        });
-      } catch (error) {
-        console.error("offer error", error.message);
-        socket.emit("error", { code: error.code, message: error.message });
-      }
-    });
-
-    socket.on("answer", async (data) => {
-      try {
-        const roomSockets = await getUsersInRoom(socket.currentRoom);
-        const target = roomSockets.find((p) => p.userId === data.targetId);
-        socket.to(target.socketId).emit("answer", {
-          answer: data.answer,
-          senderId: socket.userId,
-        });
-      } catch (error) {
-        console.error("answer error", error.message);
-        socket.emit("error", { code: error.code, message: error.message });
-      }
-    });
-
-    socket.on("ICE", async (data) => {
-      try {
-        const roomSockets = await getUsersInRoom(socket.currentRoom);
-        const target = roomSockets.find((p) => p.userId === data.targetId);
-        socket.to(target.socketId).emit("ICE", {
-          ice: data.ice,
-          senderId: socket.userId,
-        });
-      } catch (error) {
-        console.error("ICE error", error.message);
-        socket.emit("error", { code: error.code, message: error.message });
-      }
-    });
-
-    socket.on("disconnecting", async () => {
-      try {
-        const room = await getUsersInRoom(socket.currentRoom);
-        if (!room) throw new CustomError("ROOM_001", "방이 없습니다.");
-
-        const user = room.find((p) => p.userId === socket.userId);
-        if (!user) throw new CustomError("USER_003", "참여자 목록에 없습니다.");
-
-        await require('../services/experience').credit(socket.userId,
-          (Date.now() - new Date(user.joinedAt)) / 1000);
-        await makeChatUser(socket, room)
-          .then((data) => {
-            wsServer.to(socket.currentRoom).emit("bye", {
-              id: uuidv4(),
-              sender: data,
-            });
-          })
-          .then(async () => {
-            socket
-              .to(socket.currentRoom)
-              .emit("disconnect-member", socket.userId);
-          })
-          .catch((error) => {
-            throw error;
-          });
-        socket.leave(socket.currentRoom);
-      } catch (error) {
-        console.error("disconnecting error", error.message);
-        socket.emit("error", { code: error.code, message: error.message });
-      }
-    });
-
-    socket.on("disconnect", async () => {
-      const room = await getUsersInRoom(socket.currentRoom);
-      if (!room) throw new CustomError("ROOM_001", "방이 없습니다.");
-      const user = room.find((p) => p.userId === socket.userId);
-      if (!user) throw new CustomError("USER_003", "참여자 목록에 없습니다.");
-
-      await redis.lrem(`room:${socket.currentRoom}`, 1, JSON.stringify(user));
-      await sendParticipantsInfo(wsServer, socket.currentRoom);
-      console.log("WebSocket connection closed.");
-    });
-  });
-  return wsServer;
-}
-
-async function sendRoomInfo(wsServer, roomId) {
-  try {
-    const room = await getUsersInRoom(roomId);
-    if (!room) throw new CustomError("ROOM_001", "웁스! 방이 없네요.");
-    const roomModel = await Room.findById(roomId).lean();
-
-    const roomInfo = {
-      roomId: roomModel._id.toString(),
-      title: roomModel.title,
-      description: roomModel.description,
-    };
-    wsServer.to(roomId).emit("room-info", roomInfo);
-  } catch (error) {
-    console.error(
-      `Failed to send room info for room ${roomId}:`,
-      error.message
-    );
-    wsServer
-      .to(roomId)
-      .emit("error", { code: error.code, message: error.message });
-    // if (error.code === "ROOM_001") socket.disconnect();
   }
 }
 
-async function sendParticipantsInfo(wsServer, roomId) {
+function detach(socket) {
+  const id = socket.currentRoom;
+  const peers = rooms.get(id);
+  if (!peers || peers.get(socket.userId) !== socket) return;
+  peers.delete(socket.userId);
+  if (!peers.size) rooms.delete(id);
+  socket.currentRoom = null;
+  if (socket.connected) socket.leave(id);
+  socket.nsp.to(id).emit('bye', { id: randomUUID(), sender: sender(socket.profile) });
+  socket.nsp.to(id).emit('disconnect-member', socket.userId);
+  credit(socket.userId, (Date.now() - socket.joinedAt) / 1000)
+    .catch(err => console.error('Experience update failed', err.name));
+  notify(peers);
+}
+
+async function removeMember(id, userId, actor) {
+  return membership.withRoom(id, async () => {
+    const peers = rooms.get(id);
+    if (actor && peers?.get(actor.userId) !== actor) throw Error('Not connected');
+    const room = await membership.leave(id, userId, actor?.userId);
+    const target = peers?.get(userId);
+    for (const socket of peers?.values() || []) {
+      socket.profile.isHost = !!room?.participants.some(p => p.userId === socket.userId && p.role === 'Host');
+    }
+    if (target) {
+      if (actor) target.emit('kicked');
+      detach(target);
+      target.disconnect(true);
+    } else notify(peers);
+    return room;
+  });
+}
+
+async function enter(socket, { roomId, password } = {}) {
+  if (socket.currentRoom || socket.joining) throw new CustomError('JOIN_005', '이미 입장 중입니다.');
+  socket.joining = true;
   try {
-    const room = await getUsersInRoom(roomId);
+    await membership.withRoom(roomId, async () => {
+      if (!socket.connected) return;
+      if (rooms.get(roomId)?.has(socket.userId)) throw new CustomError('JOIN_005', '이미 접속 중입니다.');
+      if (count(roomId) >= 4) throw new CustomError('JOIN_004', '정원 초과입니다.');
+      const user = await User.findById(socket.userId).select('name profileImage').lean();
+      if (!user) throw new CustomError('USER_001', '없는 회원입니다.');
+      const { room, member } = await membership.join(roomId, socket.userId, password);
+      if (!socket.connected) return;
+      const peers = rooms.get(roomId) || new Map();
+      socket.profile = { id:socket.userId, username:user.name, profileImage:user.profileImage,
+        isHost:member.role === 'Host' };
+      socket.join(roomId);
+      socket.currentRoom = roomId;
+      socket.joinedAt = Date.now();
+      socket.emit('connect-members', [...peers.values()].map(s => s.profile));
+      peers.set(socket.userId, socket);
+      rooms.set(roomId, peers);
+      socket.nsp.to(roomId).emit('welcome', { id: randomUUID(), sender: sender(socket.profile) });
+      socket.to(roomId).emit('new-user', socket.userId);
+      socket.nsp.to(roomId).emit('room-info', { roomId, title:room.title, description:room.description });
+      notify(peers);
+    });
+  } finally {
+    socket.joining = false;
+  }
+}
 
-    const members = await Promise.all(
-      room.map(async (participant) => {
-        const user = await User.findById(participant.userId);
-        if (!user) return null;
-        return {
-          id: user._id.toString(),
-          username: user.name,
-          profileImage: user.profileImage,
-          isHost: participant.isHost,
-        };
-      })
-    );
-
-    for (const user of room) {
-      const me = members.find((member) => member.id === user.userId);
-      const others = members.filter((member) => member.id !== user.userId);
-      wsServer.to(user.socketId).emit("participants-info", {
-        user: me,
-        members: others,
+function initWebSocket(server) {
+  const io = new Server(server, {
+    cors: { origin: ['https://knittogether.online'], methods:['GET','POST'], credentials:true }
+  });
+  io.use(async (socket, next) => {
+    try {
+      const { userId, sid } = await jwt.verifyToken(socket.handshake.auth.token);
+      socket.userId = userId;
+      socket.sid = sid;
+      next();
+    } catch { next(new Error('Invalid session')); }
+  });
+  io.on('connection', socket => {
+    socket.join('session:' + socket.sid);
+    socket.on('disconnect', () => detach(socket));
+    function handle(event, fn) {
+      socket.on(event, async data => {
+        try {
+          const peers = rooms.get(socket.currentRoom);
+          if (event !== 'join' && peers?.get(socket.userId) !== socket) throw Error('Not joined');
+          await fn(data, peers);
+        } catch (err) {
+          socket.emit('error', err instanceof CustomError
+            ? { code:err.code, message:err.message }
+            : { code:'REQUEST_FAILED', message:'요청을 처리할 수 없습니다.' });
+          if (event === 'join' && !socket.currentRoom && !socket.joining) socket.disconnect(true);
+        }
       });
     }
-  } catch (error) {
-    console.error(
-      `Failed to send participants info for room ${roomId}:`,
-      error.message
-    );
-    wsServer
-      .to(roomId)
-      .emit("error", { code: error.code, message: error.message });
-  }
+    handle('join', data => enter(socket, data));
+    handle('kick', target => removeMember(socket.currentRoom, target, socket));
+    for (const event of ['offer','answer','ICE']) {
+      handle(event, (data, peers) => {
+        const field = event === 'ICE' ? 'ice' : event;
+        const target = peers.get(data.targetId);
+        if (!target || !data[field]) throw Error('Invalid signal');
+        target.emit(event, { [field]:data[field], senderId:socket.userId });
+      });
+    }
+    for (const event of ['send-broadcast','send-dm']) {
+      handle(event, ({ content, recipientId }, peers) => {
+        if (typeof content !== 'string' || !content.trim() || content.length > 4000) throw Error('Invalid message');
+        const isPrivate = event === 'send-dm';
+        const message = { id:randomUUID(), sender:sender(socket.profile), content, isPrivate, timestamp:new Date() };
+        if (!isPrivate) return io.to(socket.currentRoom).emit('new-message', message);
+        const target = peers.get(recipientId);
+        if (!target) throw Error('Unknown recipient');
+        message.recipientName = target.profile.username;
+        if (target !== socket) target.emit('new-message', message);
+        socket.emit('new-message', message);
+      });
+    }
+  });
+  return io;
 }
 
-async function makeChatUser(socket, room) {
-  const user = await User.findById(socket.userId);
-  if (!user) throw new CustomError("USER_001", "없는 유저입니다. 누구세요...?");
-
-  const me = room.find((p) => p.userId === socket.userId);
-
-  const chatUser = {
-    id: user._id,
-    username: user.name,
-    isHost: me.isHost,
-  };
-  return chatUser;
-}
-
-async function addUserToRoom(roomId, userData) {
-  await redis.lpush(`room:${roomId}`, JSON.stringify(userData));
-}
-
-async function getUsersInRoom(roomId) {
-  const users = await redis.lrange(`room:${roomId}`, 0, -1);
-  return users.map((user) => JSON.parse(user)); // 문자열 → 객체 변환
-}
-
-async function makePublicMessage(socket, roomId, content) {
-  const user = await User.findById(socket.userId);
-  if (!user) throw new CustomError("USER_001", "없는 유저입니다. 누구세요...?");
-
-  const roomSockets = await getUsersInRoom(roomId);
-  const me = roomSockets.find((p) => p.userId === socket.userId);
-
-  const chatUser = {
-    id: user._id,
-    username: user.name,
-    isHost: me.isHost,
-  };
-
-  const message = {
-    id: uuidv4(),
-    sender: chatUser,
-    content,
-    isPrivate: false,
-    timestamp: new Date(),
-  };
-
-  return message;
-}
-
-async function makeDM(socket, roomId, content, recipientId) {
-  const user = await User.findById(socket.userId);
-  if (!user) throw new CustomError("USER_001", "없는 유저입니다. 누구세요...?");
-
-  const recipient = await User.findById(recipientId);
-  if (!recipient)
-    throw new CustomError(
-      "USER_001",
-      "없는 유저(귀신)에게는 디엠을 보낼 수 없어요."
-    );
-
-  const roomSockets = await getUsersInRoom(roomId);
-  const me = roomSockets.find((p) => p.userId === socket.userId);
-
-  const chatUser = {
-    id: user._id,
-    username: user.name,
-    isHost: me.isHost,
-  };
-
-  const message = {
-    id: uuidv4(),
-    sender: chatUser,
-    recipientName: recipient.name,
-    content,
-    isPrivate: true,
-    timestamp: new Date(),
-  };
-
-  return message;
-}
-
-// join 내부에서 처리
-// async function isBlockedUser(room, userId) {
-//   const isBlocked = room.blocked.find((p) => p.userId === userId);
-//   if (isBlocked)
-//     throw new CustomError("JOIN_003", "감히 쫓겨난 녀석이 대문을 두드리느냐");
-// }
-
-module.exports = { initWebSocket, redis, getUsersInRoom };
+module.exports = { initWebSocket, count, removeMember };

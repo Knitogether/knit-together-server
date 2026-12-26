@@ -105,7 +105,7 @@ const authMiddleware = require('../middlewares/authMiddleware');
 const Room = require('../../models/Room');
 const bcrypt = require('bcrypt');
 const { uploadHandler, uploadToGCS } = require('../../config/storage');
-const { redis } = require('../websocket/websocket');
+const presence = require('../websocket/websocket');
 const membership = require('../services/membership');
 
 router.post('/create', authMiddleware, uploadHandler.single('thumbnail'), async (req, res) => {
@@ -161,7 +161,7 @@ router.get('/list', async (req, res) => {
           thumbnail: room.thumbnail,
           description: room.description,
           isPrivate: room.isPrivate,
-          knitters: await redis.llen(`room:${room._id.toString()}`), // 현재 소켓 연결 수
+          knitters: presence.count(room._id), // 현재 소켓 연결 수
         };
       })
     );
@@ -195,7 +195,7 @@ router.patch('/leave/:roomId', authMiddleware, async (req, res) => {
   try {
     const userId = req.user.userId;
     const { roomId } = req.params;
-    const room = await membership.withRoom(roomId, () => membership.leave(roomId, userId));
+    const room = await presence.removeMember(roomId, userId);
     if (!room) return res.sendStatus(204);
     res.status(200).json({ message: 'Left the room.'});
 
