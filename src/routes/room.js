@@ -99,110 +99,30 @@
  *         description: Invalid credentials
  */
 
-const express = require('express');
-const router = express.Router();
-const authMiddleware = require('../middlewares/authMiddleware');
-const Room = require('../../models/Room');
-const bcrypt = require('bcrypt');
-const { uploadHandler, uploadToGCS } = require('../../config/storage');
-const presence = require('../websocket/presence');
-const membership = require('../services/membership');
+const router = require('express').Router();
+const { route } = require('../middlewares/http');
+const auth = require('../middlewares/authMiddleware');
+const { uploadHandler } = require('../../config/storage');
+const rooms = require('../services/rooms');
 
-router.post('/create', authMiddleware, uploadHandler.single('thumbnail'), async (req, res) => {
-  console.log('room/create');
-  try {
-    const { title, thumbnail, description, isPrivate, password } = req.body;
-    
-    const isPrivateBoolean = membership.privacy(isPrivate);
-    if (isPrivateBoolean && (typeof password !== 'string' || !password.trim() || Buffer.byteLength(password) > 72)) {
-      return res.status(400).json({ message: 'Invalid password' });
-    }
-    const hashedPassword = isPrivateBoolean
-      ? await bcrypt.hash(password, 10)
-      : null;
+router.get('/list', route(async (req, res) => {
+  res.json({ roomInfo: await rooms.list() });
+}));
 
-    let thumbnailUrl;
-    if (req.file) thumbnailUrl = await uploadToGCS(req.file, 'thumbnail');
-    else thumbnailUrl = thumbnail;
+router.post('/create', auth, uploadHandler.single('thumbnail'), route(async (req, res) => {
+  const roomId = await rooms.create(req.user.userId, req.body, req.file);
+  res.status(201).json({ roomId, message: 'Room created successfully.' });
+}));
 
-    const newRoom = await Room.create({
-      title,
-      thumbnail: thumbnailUrl,
-      description,
-      isPrivate: isPrivateBoolean,
-      password: hashedPassword,
-      createdBy: req.user.userId,
-      participants: [{
-        userId: req.user.userId,
-        role: 'Host',
-      }],
-    });
+router.post('/verify/:roomId', auth, route(async (req, res) => {
+  await rooms.verify(req.params.roomId, req.user.userId, req.body.password);
+  res.json({ message: 'Password Verified.' });
+}));
 
-
-    res.status(201).json({
-      roomId: newRoom._id,
-      message: 'Room created successfully.',
-    });
-  } catch (error) {
-    console.error('Room create error: ' + error.message);
-    res.status(400).json({ message: 'Failed to create room.' });
-  }
-});
-
-router.get('/list', async (req, res) => {
-  console.log('room/list');
-  try {
-    const rooms = await Room.find();
-    const roomInfo = await Promise.all(
-      rooms.map(async (room) => {
-        return {
-          id: room._id.toString(),
-          title: room.title,
-          thumbnail: room.thumbnail,
-          description: room.description,
-          isPrivate: room.isPrivate,
-          knitters: presence.count(room._id), // 현재 소켓 연결 수
-        };
-      })
-    );
-    res.status(200).json({ roomInfo });
-
-  } catch (error) {
-    console.error('Room list error: ' + error.message);
-    res.status(400).json({ message: 'Failed to load room list' });
-  }
-});
-
-router.post('/verify/:roomId', authMiddleware, async (req, res) => {
-  console.log('room/verify');
-  try {
-    const userId = req.user.userId;
-    const { roomId } = req.params;
-    const { existing } = await membership.withRoom(roomId, () =>
-      membership.join(roomId, userId, req.body.password));
-    if (existing) return res.status(400).json({ message: 'You are already in the room.' });
-    res.status(200).json({
-      message: 'Password Verified.',
-    });
-  } catch (error) {
-    console.error('Room join error: ' + error.message);
-    res.status(400).json({ message: 'Failed to join room' });
-  }
-});
-
-router.patch('/leave/:roomId', authMiddleware, async (req, res) => {
-  console.log('room/leave');
-  try {
-    const userId = req.user.userId;
-    const { roomId } = req.params;
-    const room = await presence.removeMember(roomId, userId);
-    if (!room) return res.sendStatus(204);
-    res.status(200).json({ message: 'Left the room.'});
-
-  } catch (error) {
-    console.error('Leave room error: ' + error.message);
-    res.status(400).json({ message: 'Failed to leave room' });
-  }
-});
+router.patch('/leave/:roomId', auth, route(async (req, res) => {
+  const room = await rooms.leave(req.params.roomId, req.user.userId);
+  if (!room) return res.sendStatus(204);
+  res.json({ message: 'Left the room.' });
+}));
 
 module.exports = router;

@@ -45,12 +45,19 @@ test('OAuth adapters to API, private room, refresh and logout', { skip: !process
   await login('naver');
   assert.equal(await User.countDocuments(),2);
   assert.equal(await User.countDocuments({accessToken:{$exists:true}}),0);
+  for (const body of [{title:' '},{title:'x',isPrivate:'maybe'},{title:'x',description:'x'.repeat(31)}]) {
+    assert.equal((await call('room/create',body,google.accessToken)).status,400);
+  }
+  assert.equal((await call('user/edit',{ name:{} },google.accessToken,'PATCH')).status,400);
   const created = await call('room/create',{title:'Private',isPrivate:true,password:'secret'},google.accessToken);
   assert.equal(created.status,201);
   const {roomId} = await created.json();
   const route = 'room/verify/'+roomId;
   assert.equal((await call(route,{password:'wrong'},naver.accessToken)).status,400);
   assert.equal((await call(route,{password:'secret'},naver.accessToken)).status,200);
+  const wip = await (await call('user/wip',undefined,naver.accessToken,'GET')).json();
+  assert.equal(wip.userRooms[0].id,roomId);
+  assert.equal('password' in wip.userRooms[0],false);
   const refresh = () => call('auth/refresh',{refreshToken:google.refreshToken});
   assert.equal((await refresh()).status,200);
   assert.equal((await call('user/me',undefined,google.accessToken,'GET')).status,200);

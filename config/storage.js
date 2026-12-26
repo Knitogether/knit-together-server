@@ -1,3 +1,4 @@
+const { HttpError } = require('../src/middlewares/http');
 const { Storage } = require('@google-cloud/storage');
 const multer = require('multer');
 const { format } = require('util');
@@ -24,12 +25,12 @@ function imageType(data) {
   if (hex.startsWith('89504e470d0a1a0a')) return 'png';
   if (/^47494638(37|39)61/.test(hex)) return 'gif';
   if (/^52494646.{8}57454250/.test(hex)) return 'webp';
-  throw new Error('Unsupported image');
+  throw new HttpError(400, 'Unsupported image');
 }
 
 const uploadToGCS = (file, folder) => {
   const type = imageType(file.buffer);
-  if (file.mimetype !== 'image/' + type) throw new Error('Image type mismatch');
+  if (file.mimetype !== 'image/' + type) throw new HttpError(400, 'Image type mismatch');
   return new Promise((resolve, reject) => {
     const blob = bucket.file(`${folder}/${require('node:crypto').randomUUID()}.${type}`);
     const blobStream = blob.createWriteStream({

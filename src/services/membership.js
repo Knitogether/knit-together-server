@@ -18,7 +18,7 @@ async function withRoom(id, task) {
 function privacy(value = false) {
   if ([true, 'true'].includes(value)) return true;
   if ([false, 'false'].includes(value)) return false;
-  throw new Error('Invalid privacy flag');
+  throw new CustomError('ROOM_002', 'Invalid privacy flag');
 }
 
 async function join(id, userId, password) {
