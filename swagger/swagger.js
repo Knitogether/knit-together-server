@@ -11,8 +11,8 @@ const options = {
     },
     servers: [
       {
-        url: "http://localhost:8000",
-        description: "Local server",
+        url: "/",
+        description: "Current server",
       },
     ],
   },

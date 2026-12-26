@@ -1,7 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
-const express = require('express');
 const axios = require('axios');
 const { OAuth2Client } = require('google-auth-library');
 const User = require('../models/User');
@@ -20,9 +19,8 @@ test('OAuth adapters to API, private room, refresh and logout', { skip: !process
   t.mock.method(axios, 'post', async () => ({data:{access_token:'stub'}}));
   t.mock.method(axios, 'get', async () => ({data:{response:{id:'n',email:'n@example.org',nickname:'Naver'}}}));
   await mongoose.connect('mongodb://127.0.0.1:'+Number(process.env.KNIT_TEST_PORT)+'/knit_api_'+process.pid);
-  const app = express();
-  app.use(express.json());
-  for (const name of ['auth','room','user']) app.use('/api/'+name, require('../src/routes/'+name));
+  let ready = false;
+  const app = require('../src/app')(() => ready);
   const server = app.listen(0,'127.0.0.1');
   t.after(async () => {
     server.close();
@@ -33,6 +31,10 @@ test('OAuth adapters to API, private room, refresh and logout', { skip: !process
   const call = (url, body, token, method = 'POST') => fetch('http://127.0.0.1:'+server.address().port+'/api/'+url, {
     method, headers:{'Content-Type':'application/json', Authorization:'Bearer '+token}, body:JSON.stringify(body)
   });
+  const health = () => fetch('http://127.0.0.1:'+server.address().port+'/health');
+  assert.equal((await health()).status,503);
+  ready = true;
+  assert.equal((await health()).status,200);
   const login = async provider => {
     const response = await call('auth/'+provider,{code:'test',state:'state'});
     assert.equal(response.status,200);

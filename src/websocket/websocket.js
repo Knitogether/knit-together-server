@@ -7,7 +7,7 @@ const registerSignaling = require('./signaling');
 
 function initWebSocket(server) {
   const io = new Server(server, {
-    cors: { origin: ['https://knittogether.online'], methods:['GET','POST'], credentials:true }
+    cors: { origin: [require('../../config/web').origin], methods:['GET','POST'], credentials:true }
   });
   io.use(async (socket, next) => {
     try {
