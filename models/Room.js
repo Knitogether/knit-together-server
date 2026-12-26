@@ -22,6 +22,6 @@ const roomSchema = new mongoose.Schema({
       blockedAt: { type: Date, default: Date.now },
     },
   ],
-});
+}, { optimisticConcurrency: true });
 
 module.exports = mongoose.model('Room', roomSchema);

@@ -106,17 +106,17 @@ const Room = require('../../models/Room');
 const bcrypt = require('bcrypt');
 const { uploadHandler, uploadToGCS } = require('../../config/storage');
 const { redis } = require('../websocket/websocket');
-const { default: mongoose } = require('mongoose');
+const membership = require('../services/membership');
 
 router.post('/create', authMiddleware, uploadHandler.single('thumbnail'), async (req, res) => {
   console.log('room/create');
   try {
     const { title, thumbnail, description, isPrivate, password } = req.body;
     
-    let isPrivateBoolean;
-    if (isPrivate === "false") isPrivateBoolean = false;
-    else if (isPrivate === "true") isPrivateBoolean = true;
-
+    const isPrivateBoolean = membership.privacy(isPrivate);
+    if (isPrivateBoolean && (typeof password !== 'string' || !password.trim() || Buffer.byteLength(password) > 72)) {
+      return res.status(400).json({ message: 'Invalid password' });
+    }
     const hashedPassword = isPrivateBoolean
       ? await bcrypt.hash(password, 10)
       : null;
@@ -137,7 +137,7 @@ router.post('/create', authMiddleware, uploadHandler.single('thumbnail'), async 
         role: 'Host',
       }],
     });
-    await newRoom.save();
+
 
     res.status(201).json({
       roomId: newRoom._id,
@@ -178,25 +178,9 @@ router.post('/verify/:roomId', authMiddleware, async (req, res) => {
   try {
     const userId = req.user.userId;
     const { roomId } = req.params;
-    let room = await Room.findById(roomId).select("+password");
-
-    if (room.isPrivate) {
-      const { password } = req.body;
-      const isPasswordValid = typeof password === "string" && await bcrypt.compare(password, room.password);
-      if (!isPasswordValid) return res.status(400).json({ message: 'Invalid password.' });
-    }
-
-    const isAlreadyParticipant = room.participants.some(participant => participant.userId === userId);
-    if (isAlreadyParticipant) {
-      return res.status(400).json({ message: 'You are already in the room.' });
-    }
-    
-    room.participants.push({
-      userId,
-      role: 'Member',
-    });
-    await room.save();
-    
+    const { existing } = await membership.withRoom(roomId, () =>
+      membership.join(roomId, userId, req.body.password));
+    if (existing) return res.status(400).json({ message: 'You are already in the room.' });
     res.status(200).json({
       message: 'Password Verified.',
     });
@@ -211,42 +195,8 @@ router.patch('/leave/:roomId', authMiddleware, async (req, res) => {
   try {
     const userId = req.user.userId;
     const { roomId } = req.params;
-    const room = await Room.findById(roomId);
-    if (!room)
-      throw new Error("방이 없습니다람쥐");
-
-    const leaver = room.participants.find((p) => p.userId === userId)
-    if (!leaver)
-      throw new Error("참여 중이지 않은 방입니다.");
-
-    await Room.updateOne(
-      { _id: roomId },
-      { $pull: { participants: { userId: userId } } }
-    );
-    let newHostRoom;
-    
-    //나가는 사람이 방장일 경우
-    if (leaver.role === 'Host') {
-      //마지막 1명일 때
-      if (room.participants.length === 0) {
-        await Room.deleteOne({ _id: roomId });
-        return res.status(204).json({ message: "Room deleted as last host left" });
-      }
-
-      newHostRoom = await Room.aggregate([
-        { $match: { _id: new mongoose.Types.ObjectId(roomId) } },
-        { $unwind: "$participants" },
-        { $match: { "participants.userId": { $ne: userId } } },
-        { $sort: { "participants.joinedAt": 1 } },
-        { $limit: 1 }
-      ]);
-
-      await Room.updateOne(
-        { _id: roomId, "participants.userId": newHostRoom[0].participants.userId },
-          { $set: { "participants.$.role": "Host" } }
-      );
-    }
-
+    const room = await membership.withRoom(roomId, () => membership.leave(roomId, userId));
+    if (!room) return res.sendStatus(204);
     res.status(200).json({ message: 'Left the room.'});
 
   } catch (error) {
