@@ -15,7 +15,7 @@ const cors = require("cors");
 const { swaggerUi, swaggerDocs } = require("../swagger/swagger");
 
 
-const PORT = 8000;
+const PORT = Number(process.env.PORT || 8000);
 require("dotenv").config();
 
 app.use(express.json());
@@ -49,6 +49,13 @@ app.use("/api/auth", authRoutes);
 app.use("/api/user", userRoutes);
 app.use("/api/room", roomRoutes);
 
-httpServer.listen(PORT, "0.0.0.0", () => {
+app.use((err, req, res, next) => {
+  if (err instanceof require('multer').MulterError) {
+    return res.status(err.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: 'Invalid upload' });
+  }
+  next(err);
+});
+
+httpServer.listen(PORT, process.env.HOST_BIND || "127.0.0.1", () => {
   console.log(`Server is running on http://localhost:${PORT}`);
 });

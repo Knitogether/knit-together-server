@@ -6,7 +6,7 @@ require('dotenv').config();
 // Google Cloud Storage 설정
 const storage = new Storage({
   projectId: 'knit-together-441608',
-  keyFilename: '/home/ubuntu/.gcs/knit-together-441608-fda5ef597215.json', // 키 파일 경로
+  keyFilename: process.env.GOOGLE_APPLICATION_CREDENTIALS || '/home/ubuntu/.gcs/knit-together-441608-fda5ef597215.json', // 키 파일 경로
 });
 
 const bucket = storage.bucket('knit-together-bucket');
@@ -18,9 +18,20 @@ const uploadHandler = multer({
 });
 
 // 파일 업로드 함수
+function imageType(data) {
+  const hex = data.subarray(0, 12).toString('hex');
+  if (hex.startsWith('ffd8ff')) return 'jpeg';
+  if (hex.startsWith('89504e470d0a1a0a')) return 'png';
+  if (/^47494638(37|39)61/.test(hex)) return 'gif';
+  if (/^52494646.{8}57454250/.test(hex)) return 'webp';
+  throw new Error('Unsupported image');
+}
+
 const uploadToGCS = (file, folder) => {
+  const type = imageType(file.buffer);
+  if (file.mimetype !== 'image/' + type) throw new Error('Image type mismatch');
   return new Promise((resolve, reject) => {
-    const blob = bucket.file(`${folder}/${Date.now()}_${file.originalname}`);
+    const blob = bucket.file(`${folder}/${require('node:crypto').randomUUID()}.${type}`);
     const blobStream = blob.createWriteStream({
       resumable: false,
       contentType: file.mimetype,
@@ -36,4 +47,4 @@ const uploadToGCS = (file, folder) => {
   });
 };
 
-module.exports = { uploadHandler, uploadToGCS };
+module.exports = { uploadHandler, uploadToGCS, imageType };
