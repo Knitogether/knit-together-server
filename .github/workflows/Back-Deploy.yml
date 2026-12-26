@@ -1,27 +1,63 @@
-name: Deploy Backend
+name: Backend CI and Oracle deploy
 on:
+  pull_request:
   push:
-    branches:
-      - dev  # dev 브랜치에 push될 때 실행
+    branches: [261018-new]
+
+permissions:
+  contents: read
+
 jobs:
-  deploy:
+  test:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 10
+    services:
+      mongo:
+        image: mongo:8.0
+        ports: ['27017:27017']
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 3s --health-timeout 2s --health-retries 10
+    env:
+      KNIT_TEST_PORT: '27017'
+      KNIT_REDIS_PORT: '6379'
     steps:
-      - run: echo "🎉 The job was automatically triggered by a ${{ github.event_name }} event."
-      - run: echo "Checkout Repository"
-      - name: Checkout Repository
-        uses: actions/checkout@v3
-
-      - run: echo "Execute remote ssh & deploy back-end server"
-      - name: executing remote ssh commands using ssh key
-        uses: appleboy/ssh-action@v1.2.2
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          host: ${{ secrets.HOST }}
-          username: ${{ secrets.USERNAME }}
-          key: ${{ secrets.KEY }}
-          port: ${{ secrets.PORT }}
-          script: |
-            cd /home/ubuntu/knit-together
-            git pull origin dev
-            pm2 reload ./config/ecosystem.config.js
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: bash -n scripts/deploy.sh
+      - run: npm test
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/261018-new'
+    needs: test
+    environment: knit-production
+    concurrency:
+      group: knit-oracle-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Deploy tested revision and verify public API
+        env:
+          HOST: ${{ vars.KNIT_HOST }}
+          HOST_KEY: ${{ vars.KNIT_HOST_KEY }}
+          KEY: ${{ secrets.KNIT_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -f "$dir/key" "$dir/hosts"' EXIT
+          printf '%s\n' "$KEY" > "$dir/key"
+          unset KEY
+          printf '%s %s\n' "$HOST" "$HOST_KEY" > "$dir/hosts"
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts" \
+            -i "$dir/key" "ubuntu@$HOST" "deploy $GITHUB_SHA"
+          curl --fail --silent --show-error --max-time 15 https://api.knittogether.online/health | grep -F "$GITHUB_SHA"
