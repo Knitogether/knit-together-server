@@ -11,9 +11,9 @@ const client = new OAuth2Client(
 async function googleLogin(code) {
     const tokens = await getGoogleTokens(code);  // 인가 코드로 구글 토큰 받기
     const userInfo = await verifyGoogleIdToken(tokens.id_token); // id_token으로 사용자 정보 검증
-    let user = await findOrCreateUser(userInfo, tokens);  // 사용자 조회 또는 생성
+    let user = await findOrCreateUser(userInfo);  // 사용자 조회 또는 생성
 
-    const { accessToken, refreshToken } = jwtService.generateTokens({ userId: user._id }); // JWT 발급
+    const { accessToken, refreshToken } = await jwtService.generateTokens({ userId: user._id }); // JWT 발급
 
     return {accessToken, refreshToken };
 }
@@ -27,7 +27,6 @@ async function getGoogleTokens(code) {
     
     return tokens;
   } catch (error) {
-    console.error(error.response.data);
     throw new Error('Failed to get tokens from Google: ' + error.response?.data || error.message);
   }
 }
@@ -47,9 +46,9 @@ async function verifyGoogleIdToken(id_token) {
   }
 }
 
-async function findOrCreateUser({ providerId, email, name, profileImage }, tokens) {
+async function findOrCreateUser({ providerId, email, name, profileImage }) {
   try {
-    let user = await User.findOne({ providerId });
+    let user = await User.findOne({ provider: 'google', providerId });
 
     if (!user) {
       user = new User({
@@ -61,16 +60,10 @@ async function findOrCreateUser({ providerId, email, name, profileImage }, token
         role: 'Guest',
         level: 0,
         exp: 0,
-        accessToken: tokens.access_token,
-        refreshToken: tokens.refresh_token,
-        tokenExpiresAt: tokens.expiry_date,
       });
       await user.save();
     }
     else {
-      user.accessToken = tokens.access_token;
-      user.refreshToken = tokens.refresh_token;
-      user.tokenExpiresAt = tokens.expiry_date;
       user.updatedAt = Date.now();
 
       await user.save();

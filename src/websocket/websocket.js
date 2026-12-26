@@ -8,8 +8,7 @@ const CustomError = require("./customError");
 require("dotenv").config();
 
 //redis 연결
-const Redis = require("ioredis");
-const redis = new Redis();
+const redis = require("../../config/redis");
 
 function initWebSocket(httpServer) {
   const wsServer = socketIO(httpServer, {
@@ -22,13 +21,14 @@ function initWebSocket(httpServer) {
     },
   });
 
-  wsServer.use((socket, next) => {
+  wsServer.use(async (socket, next) => {
     try {
       const token = socket.handshake.auth.token;
       if (!token) {
         throw new Error("Authentication token is missing");
       }
-      const decoded = jwtService.verifyToken(token, process.env.JWT_SECRET);
+      const decoded = await jwtService.verifyToken(token);
+      socket.join("session:" + decoded.sid);
       socket.userId = decoded.userId;
       if (socket.currentRoom) throw new Error("Already joined different room");
       next();
@@ -296,6 +296,7 @@ function initWebSocket(httpServer) {
       console.log("WebSocket connection closed.");
     });
   });
+  return wsServer;
 }
 
 async function sendRoomInfo(wsServer, roomId) {

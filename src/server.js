@@ -12,7 +12,7 @@ const roomRoutes = require("./routes/room");
 const connectDB = require("../config/db");
 const cors = require("cors");
 const { swaggerUi, swaggerDocs } = require("../swagger/swagger");
-const authMiddleware = require("./middlewares/authMiddleware");
+
 
 const PORT = 8000;
 require("dotenv").config();
@@ -22,7 +22,8 @@ app.use(express.json());
 //MongoDB
 connectDB();
 //websocket
-initWebSocket(httpServer);
+redis.connect().catch(() => console.error("Redis connection failed"));
+app.locals.io = initWebSocket(httpServer);
 
 // CORS 설정
 app.use(
@@ -44,7 +45,7 @@ app.use(["/health", "/api"], (req, res, next) => {
 app.get("/health", (req, res) => res.json({ status: "ok" }));
 
 app.use("/api/auth", authRoutes);
-app.use("/api/user", authMiddleware, userRoutes);
+app.use("/api/user", userRoutes);
 app.use("/api/room", roomRoutes);
 
 httpServer.listen(PORT, "0.0.0.0", () => {

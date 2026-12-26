@@ -181,7 +181,7 @@ router.patch('/edit', authMiddleware, uploadHandler.single('profileImage'), asyn
 
     // 변경된 필드가 없으면 반환
     if (Object.keys(updatedFields).length === 0) {
-      return res.status(200).json({ message: 'No changes detected', user });
+      return res.status(200).json({ message: 'No changes detected' });
     }
 
     // 사용자 업데이트

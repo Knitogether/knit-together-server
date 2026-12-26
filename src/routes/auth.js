@@ -106,113 +106,45 @@ const naverAuth = require('../services/naverAuth');
 const jwtService = require('../services/jwtService');
 
 // Google 로그인 엔드포인트
-router.post('/google', async (req, res) => {
-  console.log('auth/google');
-  try {
-    const { code } = req.body;
-    const { accessToken, refreshToken } = await googleAuth.googleLogin(code);
-
-    res.cookie('accessToken', accessToken, {
-      httpOnly: true,
-      secure: false,
-      sameSite: 'lax',
-      maxAge: 30 * 60 * 1000, // 30분
-    });
-
-    res.cookie('refreshToken', refreshToken, {
-      httpOnly: true,
-      secure: false,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7일
-    });
-    res.status(200).json({ message: 'Welcome~^^ from google', accessToken: accessToken, refreshToken: refreshToken });
-    res.send();
-  } catch (error) {
-    console.error(error.message);
-    res.status(400).json({ error: 'Google login failed' });
+// The deployed frontend uses JSON tokens and Bearer authentication.
+function clearLegacyCookies(res) {
+  for (const name of ['accessToken', 'refreshToken']) {
+    res.clearCookie(name, { httpOnly: true, secure: true, sameSite: 'lax' });
   }
-});
-
-// Naver 로그인 엔드포인트
-router.post('/naver', async (req, res) => {
-  console.log('auth/naver');
-  try {
+}
+for (const [provider, login] of [['google', googleAuth.googleLogin], ['naver', naverAuth.naverLogin]]) {
+  router.post('/' + provider, async (req, res) => {
     const { code, state } = req.body;
-    const { accessToken, refreshToken } = await naverAuth.naverLogin(code, state);
-
-    res.cookie('accessToken', accessToken, {
-      httpOnly: true,
-      secure: false,
-      sameSite: 'lax',
-      maxAge: 30 * 60 * 1000, // 30분
-    });
-
-    res.cookie('refreshToken', refreshToken, {
-      httpOnly: true,
-      secure: false,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7일
-    });
-    
-    res.status(200).json({ message: 'Welcome~^^ from naver', accessToken: accessToken, refreshToken: refreshToken });
-  } catch (error) {
-    console.error(error.message);
-    //에러 메시지를 콘솔에만? 아니면 응답에 붙여서?
-    res.status(500).json({ error: 'Naver login failed' });
-  }
-});
+    if (typeof code !== 'string' || !code) return res.sendStatus(400);
+    try {
+      const tokens = await login(code, state);
+      clearLegacyCookies(res);
+      res.set('Cache-Control', 'no-store').json({ message: 'Login successful', ...tokens });
+    } catch {
+      res.status(400).json({ error: 'Login failed' });
+    }
+  });
+}
 
 router.post('/refresh', async (req, res) => {
   try {
-    const { refreshToken } = req.body;
-    // Refresh Token 검증
-    const decoded = jwtService.verifyToken(refreshToken);
-    
-    // Access Token 재발급
-    const accessToken = jwtService.generateAccessToken({ userId: decoded.userId });
-
-    //밸류 교체만 하는 걸로 바꾸기
-    res.cookie('accessToken', accessToken, {
-      httpOnly: true,
-      secure: false,
-      sameSite: 'lax',
-      maxAge: 30 * 60 * 1000, // 30분
-    });
-    res.status(200).json({ message: 'access token refreshed oOo~!', accessToken: accessToken });
-  } catch (error) {
-    console.error('Invalid refresh token:', error.message);
-    // 리프레시 토큰 만료 시 쿠키 제거 및 로그아웃 처리
-    res.clearCookie("accessToken", {
-      httpOnly: true,
-      secure: false,
-      sameSite: 'lax',
-    })
-    .clearCookie("refreshToken", {
-      httpOnly: true,
-      secure: false,
-      sameSite: 'lax',
-    })
+    const accessToken = await jwtService.refresh(req.body.refreshToken);
+    res.set('Cache-Control', 'no-store').json({ accessToken });
+  } catch {
     res.status(403).json({ error: 'Session expired. Please log in again.' });
   }
 });
 
 router.post('/logout', async (req, res) => {
-  console.log('auth/logout');
+  clearLegacyCookies(res);
   try {
-    res.clearCookie("accessToken", {
-      httpOnly: true,
-      secure: false,
-      sameSite: 'lax',
-    })
-    .clearCookie("refreshToken", {
-      httpOnly: true,
-      secure: false,
-      sameSite: 'lax',
-    })
-    res.status(200).json({ message: 'Logout complete' });
-  } catch (error) {
-    res.status(500).json({ error: 'Logout failed' });
+    const token = req.body.refreshToken || req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+    if (!token) return res.sendStatus(401);
+    const sid = await jwtService.revoke(token);
+    req.app.locals.io?.in('session:' + sid).disconnectSockets(true);
+    res.json({ message: 'Logout complete' });
+  } catch {
+    res.sendStatus(401);
   }
 });
-
 module.exports = router;

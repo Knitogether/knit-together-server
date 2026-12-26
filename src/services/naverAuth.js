@@ -7,9 +7,9 @@ async function naverLogin(code, state) {
   try {
     const tokens = await getNaverTokens(code, state); // 네이버 액세스 토큰 요청
     const userInfo = await getNaverUserInfo(tokens.access_token); // 사용자 정보 요청
-    const user = await findOrCreateUser(userInfo, tokens); // 사용자 조회 또는 생성
+    const user = await findOrCreateUser(userInfo); // 사용자 조회 또는 생성
 
-    const { accessToken, refreshToken } = jwtService.generateTokens({ userId: user._id, email: user.email }); // JWT 발급
+    const { accessToken, refreshToken } = await jwtService.generateTokens({ userId: user._id, email: user.email }); // JWT 발급
     
     return { accessToken, refreshToken };
   } catch (error) {
@@ -51,9 +51,9 @@ async function getNaverUserInfo(access_token) {
   }
 }
 
-async function findOrCreateUser({ providerId, email, nickname, profileImage }, tokens) {
+async function findOrCreateUser({ providerId, email, nickname, profileImage }) {
   try {
-    let user = await User.findOne({ providerId });
+    let user = await User.findOne({ provider: 'naver', providerId });
 
     if (!user) {
       user = new User({
@@ -64,15 +64,9 @@ async function findOrCreateUser({ providerId, email, nickname, profileImage }, t
         role: 'Guest',
         level: 0,
         exp: 0,
-        accessToken: tokens.access_token,
-        refreshToken: tokens.refresh_token,
-        tokenExpiresAt: Date.now() + tokens.expires_in * 100,
       });
     }
     else {
-      user.accessToken = tokens.access_token;
-      user.refreshToken = tokens.refresh_token;
-      user.tokenExpiresAt = Date.now() + tokens.expires_in * 100;
       user.updatedAt = Date.now();
     }
     await user.save();

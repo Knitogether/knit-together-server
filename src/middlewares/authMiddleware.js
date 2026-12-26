@@ -1,9 +1,9 @@
 const jwtService = require('../services/jwtService');
 
-module.exports = (req, res, next) => {
+module.exports = async (req, res, next) => {
   try {
     const accessToken = req.headers.authorization.split('Bearer ')[1];
-    const decoded = jwtService.verifyToken(accessToken);
+    const decoded = await jwtService.verifyToken(accessToken);
     req.user = decoded; // 유저 정보를 요청 객체에 저장
     next();
   } catch (error) {
