@@ -105,7 +105,7 @@ const authMiddleware = require('../middlewares/authMiddleware');
 const Room = require('../../models/Room');
 const bcrypt = require('bcrypt');
 const { uploadHandler, uploadToGCS } = require('../../config/storage');
-const presence = require('../websocket/websocket');
+const presence = require('../websocket/presence');
 const membership = require('../services/membership');
 
 router.post('/create', authMiddleware, uploadHandler.single('thumbnail'), async (req, res) => {

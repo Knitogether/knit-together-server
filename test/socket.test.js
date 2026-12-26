@@ -6,7 +6,8 @@ const client = require('socket.io-client');
 const User = require('../models/User');
 const Room = require('../models/Room');
 const jwt = require('../src/services/jwtService');
-const ws = require('../src/websocket/websocket');
+const { initWebSocket } = require('../src/websocket/websocket');
+const ws = require('../src/websocket/presence');
 const wait = (socket, event) => new Promise((resolve,reject) => {
   const timer = setTimeout(() => reject(Error('Timeout: '+event)),4000);
   socket.once(event, data => { clearTimeout(timer); resolve(data); });
@@ -15,7 +16,7 @@ const wait = (socket, event) => new Promise((resolve,reject) => {
 test('socket capacity, duplicate, chat, signaling, kick, succession', { skip: !process.env.KNIT_TEST_PORT }, async t => {
   await mongoose.connect('mongodb://127.0.0.1:'+Number(process.env.KNIT_TEST_PORT)+'/knit_ws_'+process.pid);
   const server = http.createServer();
-  const io = ws.initWebSocket(server);
+  const io = initWebSocket(server);
   const sockets = [];
   t.after(async () => {
     sockets.forEach(s=>s.close());
@@ -53,6 +54,14 @@ test('socket capacity, duplicate, chat, signaling, kick, succession', { skip: !p
   const signal = wait(host,'offer');
   one.s.emit('offer',{targetId:ids[0],offer:'sample'});
   assert.equal((await signal).senderId,one.token);
+  const dm = wait(one.s,'new-message');
+  host.emit('send-dm',{recipientId:one.token,content:'private'});
+  assert.equal((await dm).isPrivate,true);
+  for (const [event,field] of [['answer','answer'],['ICE','ice']]) {
+    const result = wait(one.s,event);
+    host.emit(event,{targetId:one.token,[field]:'sample'});
+    assert.deepEqual(await result,{senderId:ids[0],[field]:'sample'});
+  }
   const kicked = wait(one.s,'kicked');
   const disconnected = wait(one.s,'disconnect');
   host.emit('kick',one.token);

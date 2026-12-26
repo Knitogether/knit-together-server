@@ -87,7 +87,7 @@ const User = require('../../models/User');
 const Room = require('../../models/Room');
 const authMiddleware = require('../middlewares/authMiddleware');
 const { uploadHandler, uploadToGCS } = require('../../config/storage');
-const presence = require('../websocket/websocket');
+const presence = require('../websocket/presence');
 
 router.get('/me', authMiddleware, async (req, res) => {
   console.log('user/me');
