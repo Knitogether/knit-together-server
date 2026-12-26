@@ -111,7 +111,6 @@ const { default: mongoose } = require('mongoose');
 router.post('/create', authMiddleware, uploadHandler.single('thumbnail'), async (req, res) => {
   console.log('room/create');
   try {
-    console.log(req.body);
     const { title, thumbnail, description, isPrivate, password } = req.body;
     
     let isPrivateBoolean;
@@ -179,11 +178,11 @@ router.post('/verify/:roomId', authMiddleware, async (req, res) => {
   try {
     const userId = req.user.userId;
     const { roomId } = req.params;
-    let room = await Room.findById(roomId);
+    let room = await Room.findById(roomId).select("+password");
 
     if (room.isPrivate) {
       const { password } = req.body;
-      const isPasswordValid = bcrypt.compare(password, room.password);
+      const isPasswordValid = typeof password === "string" && await bcrypt.compare(password, room.password);
       if (!isPasswordValid) return res.status(400).json({ message: 'Invalid password.' });
     }
 
@@ -194,7 +193,7 @@ router.post('/verify/:roomId', authMiddleware, async (req, res) => {
     
     room.participants.push({
       userId,
-      role: 'member',
+      role: 'Member',
     });
     await room.save();
     
@@ -241,7 +240,6 @@ router.patch('/leave/:roomId', authMiddleware, async (req, res) => {
         { $sort: { "participants.joinedAt": 1 } },
         { $limit: 1 }
       ]);
-      console.log("new host:", newHostRoom);
 
       await Room.updateOne(
         { _id: roomId, "participants.userId": newHostRoom[0].participants.userId },

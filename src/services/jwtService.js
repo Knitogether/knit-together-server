@@ -15,7 +15,6 @@ function generateTokens(payload) {
 
 function generateAccessToken(payload) {
   try {
-    console.log('generate AccessToken: ', payload);
     const accessToken = jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: '7d' });
 
     return accessToken;

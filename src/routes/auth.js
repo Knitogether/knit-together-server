@@ -165,7 +165,6 @@ router.post('/naver', async (req, res) => {
 router.post('/refresh', async (req, res) => {
   try {
     const { refreshToken } = req.body;
-    console.log('/refresh: ', refreshToken);
     // Refresh Token 검증
     const decoded = jwtService.verifyToken(refreshToken);
     

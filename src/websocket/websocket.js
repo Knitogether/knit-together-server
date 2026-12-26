@@ -68,8 +68,6 @@ function initWebSocket(httpServer) {
             if (password === undefined)
               throw new CustomError("JOIN_001", "비밀번호를 입력하세요.");
 
-            console.log("password: ", password);
-            console.log("room..password: ", room.password);
             const isPasswordValid = await bcrypt.compare(
               password,
               room.password
@@ -327,12 +325,10 @@ async function sendRoomInfo(wsServer, roomId) {
 async function sendParticipantsInfo(wsServer, roomId) {
   try {
     const room = await getUsersInRoom(roomId);
-    console.log("room: ", room);
 
     const members = await Promise.all(
       room.map(async (participant) => {
         const user = await User.findById(participant.userId);
-        console.log("user: ", user);
         if (!user) return null;
         return {
           id: user._id.toString(),
@@ -342,13 +338,10 @@ async function sendParticipantsInfo(wsServer, roomId) {
         };
       })
     );
-    console.log("members: ", members);
 
     for (const user of room) {
       const me = members.find((member) => member.id === user.userId);
       const others = members.filter((member) => member.id !== user.userId);
-      console.log("me: ", me);
-      console.log("others: ", others);
       wsServer.to(user.socketId).emit("participants-info", {
         user: me,
         members: others,

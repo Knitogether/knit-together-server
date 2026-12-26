@@ -25,7 +25,6 @@ async function getGoogleTokens(code) {
       access_type: 'offline',
     });
     
-    console.log(tokens);
     return tokens;
   } catch (error) {
     console.error(error.response.data);

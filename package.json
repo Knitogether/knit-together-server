@@ -20,6 +20,7 @@
     "google-auth-library": "^9.15.0",
     "google-cloud-storage": "^2.0.2",
     "http": "^0.0.1-security",
+    "ioredis": "^6.0.0",
     "jsonwebtoken": "^9.0.2",
     "mongodb": "^6.10.0",
     "mongoose": "^8.8.1",

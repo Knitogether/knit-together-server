@@ -1,6 +1,7 @@
 const express = require("express");
 const http = require("http");
-const { initWebSocket } = require("./websocket/websocket");
+const mongoose = require("mongoose");
+const { initWebSocket, redis } = require("./websocket/websocket");
 
 const app = express();
 const httpServer = http.createServer(app);
@@ -34,6 +35,13 @@ app.use(
 
 //swagger
 app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerDocs));
+
+app.use(["/health", "/api"], (req, res, next) => {
+  const ready = mongoose.connection.readyState === 1 && redis.status === "ready";
+  if (!ready) return res.status(503).json({ status: "unavailable" });
+  next();
+});
+app.get("/health", (req, res) => res.json({ status: "ok" }));
 
 app.use("/api/auth", authRoutes);
 app.use("/api/user", authMiddleware, userRoutes);
