@@ -84,3 +84,58 @@ test('socket capacity, duplicate, chat, signaling, kick, succession', { skip: !p
   assert.equal([user,...members].filter(p=>p.isHost).length,1);
   assert.equal(ws.count(roomId),2);
 });
+
+test('transport loss rejoins private room; kick prevents automatic return', { skip: !process.env.KNIT_TEST_PORT }, async t => {
+  await mongoose.connect('mongodb://127.0.0.1:'+Number(process.env.KNIT_TEST_PORT)+'/knit_rejoin_'+process.pid);
+  const server = http.createServer();
+  const io = initWebSocket(server);
+  const sockets = [];
+  t.after(async () => {
+    sockets.forEach(s => s.close());
+    await io.close();
+    await new Promise(resolve => setTimeout(resolve,100));
+    await mongoose.connection.dropDatabase();
+    await mongoose.disconnect();
+  });
+  t.mock.method(jwt,'verifyToken',async userId => ({userId,sid:userId}));
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  const [host,guest] = await User.insertMany(['host','guest'].map(name => ({
+    name,email:name+'@example.org',provider:'test',providerId:name
+  })));
+  const {id:roomId} = await Room.create({title:'private',isPrivate:true,password:await require('bcrypt').hash('test',4),
+    participants:[{userId:host.id,role:'Host'}]});
+  function connect(token,password) {
+    const socket = client('http://127.0.0.1:'+server.address().port,{
+      auth:{token},transports:['websocket'],reconnectionDelay:30,randomizationFactor:0
+    });
+    const connectionId = require('node:crypto').randomUUID();
+    socket.on('connect',()=>{
+      socket.emit('join',{roomId,connectionId,password});
+      password = undefined;
+    });
+    sockets.push(socket);
+    return socket;
+  }
+  const a = connect(host.id);
+  await wait(a,'participants-info');
+  const b = connect(guest.id,'test');
+  await wait(b,'participants-info');
+  for(let i=0;i<2;i++) {
+    const before = b.id;
+    const info = wait(b,'participants-info');
+    const left = wait(a,'disconnect-member');
+    b.io.engine.close();
+    assert.equal(await left,guest.id);
+    assert.equal((await info).members[0].isHost,true);
+    assert.notEqual(b.id,before);
+    assert.equal(ws.count(roomId),2);
+    const received = wait(a,'new-message');
+    b.emit('send-broadcast',{content:'back'});
+    assert.equal((await received).content,'back');
+  }
+  const gone = wait(b,'disconnect');
+  a.emit('kick',guest.id);
+  assert.equal(await gone,'io server disconnect');
+  assert.equal(b.active,false);
+  assert.equal((await Room.findById(roomId)).participants.length,1);
+});
