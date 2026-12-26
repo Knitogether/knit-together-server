@@ -248,21 +248,8 @@ function initWebSocket(httpServer) {
         const user = room.find((p) => p.userId === socket.userId);
         if (!user) throw new CustomError("USER_003", "참여자 목록에 없습니다.");
 
-        const userModel = await User.findById(socket.userId);
-        if (!userModel)
-          throw new CustomError("USER_001", "없는 유저입니다. 누구세요...?");
-
-        const inTime = (new Date() - new Date(user.joinedAt)) / 1000;
-        const earnExp = Number(
-          ((inTime / Math.pow(3 * 3600, userModel.level + 1)) * 100).toFixed(2)
-        );
-        userModel.exp += earnExp;
-        if (userModel.exp >= 100) {
-          userModel.level += 1;
-          userModel.exp -= 100;
-        }
-        await userModel.save();
-
+        await require('../services/experience').credit(socket.userId,
+          (Date.now() - new Date(user.joinedAt)) / 1000);
         await makeChatUser(socket, room)
           .then((data) => {
             wsServer.to(socket.currentRoom).emit("bye", {
