@@ -31,7 +31,7 @@ test('socket capacity, duplicate, chat, signaling, kick, succession', { skip: !p
     email:i+'@example.org',name:'test'+i,provider:'test',providerId:String(i)
   })))).map(u=>u.id);
   const {id:roomId} = await Room.create({title:'test',participants:[{userId:ids[0],role:'Host'}]});
-  async function join(token) {
+  async function join(token, connectionId) {
     const s = client('http://127.0.0.1:'+server.address().port,{auth:{token},transports:['websocket'],reconnection:false});
     sockets.push(s);
     await wait(s,'connect');
@@ -39,15 +39,26 @@ test('socket capacity, duplicate, chat, signaling, kick, succession', { skip: !p
       const timer=setTimeout(()=>reject(Error('join timeout')),4000);
       for (const e of ['connect-members','error']) s.once(e,data=>{clearTimeout(timer);resolve(data.code || 'ok')});
     });
-    s.emit('join',{roomId});
+    s.emit('join',{roomId,connectionId});
     return {s,token,result:await outcome};
   }
-  const host = (await join(ids[0])).s;
+  const connectionId = require('node:crypto').randomUUID();
+  let host = (await join(ids[0], connectionId)).s;
   assert.equal((await join(ids[0])).result,'JOIN_005');
   const joined = await Promise.all(ids.slice(1).map(join));
   assert.equal(joined.filter(x=>x.result==='JOIN_004').length,1);
   assert.equal(ws.count(roomId),4);
   const [one,two] = joined.filter(x=>x.result==='ok');
+  // A new tab must not replace a live peer. A reconnect with the same key can.
+  assert.equal((await join(ids[0],require('node:crypto').randomUUID())).result,'JOIN_005');
+  const oldClosed = wait(host,'disconnect');
+  const replacement = await join(ids[0],connectionId);
+  assert.equal(replacement.result,'ok');
+  await oldClosed;
+  host = replacement.s;
+  assert.equal(ws.count(roomId),4);
+  assert.equal(ws.rooms.get(roomId).get(ids[0]).profile.isHost,true);
+  assert.equal((await Room.findById(roomId)).participants.length,4);
   const message = wait(one.s,'new-message');
   host.emit('send-broadcast',{content:'hello'});
   assert.equal((await message).content,'hello');

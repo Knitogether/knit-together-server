@@ -29,6 +29,7 @@ async function join(id, userId, password) {
   }
   const member = room.participants.find(p => p.userId === userId);
   if (member) return { room, member, existing: true };
+  if (room.isPrivate && password === undefined) throw new CustomError('JOIN_001', '비밀번호가 필요합니다.');
   if (room.isPrivate && !(typeof password === 'string' && await bcrypt.compare(password, room.password))) {
     throw new CustomError('JOIN_002', '비밀번호가 올바르지 않습니다.');
   }

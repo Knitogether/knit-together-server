@@ -53,14 +53,20 @@ async function removeMember(id, userId, actor) {
   });
 }
 
-async function enter(socket, { roomId, password } = {}) {
+async function enter(socket, { roomId, password, connectionId } = {}) {
   if (socket.currentRoom || socket.joining) throw new CustomError('JOIN_005', '이미 입장 중입니다.');
   socket.joining = true;
   try {
     await membership.withRoom(roomId, async () => {
       if (!socket.connected) return;
-      if (rooms.get(roomId)?.has(socket.userId)) throw new CustomError('JOIN_005', '이미 접속 중입니다.');
-      if (count(roomId) >= 4) throw new CustomError('JOIN_004', '정원 초과입니다.');
+      // During a network switch the previous transport may not have timed out yet.
+      const previous = rooms.get(roomId)?.get(socket.userId);
+      const key = typeof connectionId === 'string' && /^[a-f0-9-]{36}$/i.test(connectionId)
+        ? connectionId : null;
+      if (previous && (!key || previous.connectionId !== key || previous.sid !== socket.sid)) {
+        throw new CustomError('JOIN_005', '이미 접속 중입니다.');
+      }
+      if (!previous && count(roomId) >= 4) throw new CustomError('JOIN_004', '정원 초과입니다.');
       const user = await User.findById(socket.userId).select('name profileImage').lean();
       if (!user) throw new CustomError('USER_001', '없는 회원입니다.');
       const { room, member } = await membership.join(roomId, socket.userId, password);
@@ -70,13 +76,21 @@ async function enter(socket, { roomId, password } = {}) {
         isHost:member.role === 'Host' };
       socket.join(roomId);
       socket.currentRoom = roomId;
-      socket.joinedAt = Date.now();
+      socket.connectionId = key;
+      const replacing = previous && peers.get(socket.userId) === previous;
+      socket.joinedAt = replacing ? previous.joinedAt : Date.now();
+      if (replacing) {
+        peers.delete(socket.userId);
+        previous.currentRoom = null;
+        previous.disconnect(true);
+        socket.to(roomId).emit('disconnect-member', socket.userId);
+      }
       socket.emit('connect-members', [...peers.values()].map(s => s.profile));
       peers.set(socket.userId, socket);
       rooms.set(roomId, peers);
-      socket.nsp.to(roomId).emit('welcome', { id: randomUUID(), sender: sender(socket.profile) });
+      if (!replacing) socket.nsp.to(roomId).emit('welcome', { id: randomUUID(), sender: sender(socket.profile) });
       socket.to(roomId).emit('new-user', socket.userId);
-      socket.nsp.to(roomId).emit('room-info', { roomId, title:room.title, description:room.description });
+      socket.nsp.to(roomId).emit('room-info', { roomId, title:room.title, description:room.description, isPrivate:room.isPrivate });
       notify(peers);
     });
   } finally {
