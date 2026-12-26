@@ -5,13 +5,7 @@ const { format } = require('util');
 require('dotenv').config();
 
 // Google Cloud Storage 설정
-const storage = new Storage({
-  projectId: 'knit-together-441608',
-  keyFilename: process.env.GOOGLE_APPLICATION_CREDENTIALS || '/home/ubuntu/.gcs/knit-together-441608-fda5ef597215.json', // 키 파일 경로
-});
-
-const bucket = storage.bucket('knit-together-bucket');
-
+const storage = new Storage({ projectId: process.env.GCS_PROJECT_ID });
 // Multer 설정
 const uploadHandler = multer({
   storage: multer.memoryStorage(), // 메모리에 임시 저장
@@ -31,6 +25,7 @@ function imageType(data) {
 const uploadToGCS = (file, folder) => {
   const type = imageType(file.buffer);
   if (file.mimetype !== 'image/' + type) throw new HttpError(400, 'Image type mismatch');
+  const bucket = storage.bucket(process.env.GCS_BUCKET);
   return new Promise((resolve, reject) => {
     const blob = bucket.file(`${folder}/${require('node:crypto').randomUUID()}.${type}`);
     const blobStream = blob.createWriteStream({
